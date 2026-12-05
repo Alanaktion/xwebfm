@@ -47,6 +47,8 @@ export class PaneState {
   resultEntries = $state<Entry[]>([])
   /** Folder sizes computed by disk-usage scans, by path. */
   dirSizes = new SvelteMap<string, number>()
+  /** Hides entries for which it returns true (e.g. extent-compare "only problems"). */
+  hide = $state<((e: Entry) => boolean) | null>(null)
   /** Type-to-filter text (case-insensitive substring of the name). */
   filter = $state('')
   /** Bumped to ask the pane to focus its filter box. */
@@ -59,7 +61,10 @@ export class PaneState {
   visible: Entry[] = $derived.by(() => {
     const f = this.filter.toLowerCase()
     const list = (this.results ? this.resultEntries : this.entries).filter(
-      (e) => (settings.showHidden || !e.name.startsWith('.')) && (!f || e.name.toLowerCase().includes(f)),
+      (e) =>
+        (settings.showHidden || !e.name.startsWith('.')) &&
+        (!f || e.name.toLowerCase().includes(f)) &&
+        !this.hide?.(e),
     )
     const { key, desc } = this.sort
     const size = (e: Entry) => (e.type === 'dir' ? (this.dirSizes.get(e.path) ?? -1) : e.size)

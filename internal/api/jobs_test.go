@@ -141,6 +141,8 @@ func TestJobValidation(t *testing.T) {
 		`{"kind":"chmod","paths":["/a"],"mode":"9"}`,
 		`{"kind":"chown","paths":["/a"]}`,
 		`{"kind":"chown","paths":["/a"],"user":"no-such-user-xyz"}`,
+		`{"kind":"extentcompare","paths":["/"]}`,
+		`{"kind":"extentcompare","paths":["/","/"]}`,
 	} {
 		if code := doJSON(t, "POST", ts.URL+"/api/v1/jobs", body, nil); code != http.StatusBadRequest {
 			t.Errorf("%s: status %d, want 400", body, code)

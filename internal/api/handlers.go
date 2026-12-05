@@ -48,6 +48,31 @@ func (s *Server) handleStat(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, e)
 }
 
+// maxStats caps a batch stat request.
+const maxStats = 20000
+
+// handleStats stats many paths at once (e.g. to show a list of files from a
+// job result in a pane), leaving out ones that can't be read.
+func (s *Server) handleStats(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Paths []string `json:"paths"`
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if len(req.Paths) > maxStats {
+		s.writeFSError(w, r, fmt.Errorf("%w: at most %d paths", fsops.ErrInvalidArgument, maxStats))
+		return
+	}
+	entries := make([]fsops.Entry, 0, len(req.Paths))
+	for _, p := range req.Paths {
+		if e, err := s.FS.Stat(p); err == nil {
+			entries = append(entries, e)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"entries": entries})
+}
+
 // idFields accepts either numeric IDs or names for owner and group.
 type idFields struct {
 	UID   *uint32 `json:"uid"`

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from 'svelte'
-  import { api, ApiError, type Account, type Entry, type FindResult, type Job, type ServerTool, type UsageReport } from './lib/api'
+  import { api, ApiError, type Account, type Entry, type ExtentReport, type FindResult, type Job, type ServerTool, type UsageReport } from './lib/api'
   import { toolsFor, type FileTool } from './lib/tools'
   import { archiveInfo, humanSize, parentPath } from './lib/format'
   import ExtractDialog from './lib/ExtractDialog.svelte'
@@ -27,6 +27,8 @@
   import MkdirDialog from './lib/MkdirDialog.svelte'
   import DeleteDialog from './lib/DeleteDialog.svelte'
   import ContextMenu, { type MenuItem } from './lib/ContextMenu.svelte'
+  import ExtentCompareDialog from './lib/ExtentCompareDialog.svelte'
+  import { ExtentView, isProblem } from './lib/extents'
 
   type Dialog =
     | { kind: 'transfer'; op: 'copy' | 'move'; sources: Entry[]; dest: string }
@@ -46,6 +48,7 @@
     | { kind: 'shortcuts' }
     | { kind: 'find'; root: string; rootOwner: string }
     | { kind: 'tool'; tool: FileTool; entry: Entry }
+    | { kind: 'extents'; source: string; reference: string }
 
   // Both pane directories live in the URL hash (#l=/a&r=/b) so reloads keep them.
   const hash = new URLSearchParams(location.hash.slice(1))
@@ -63,11 +66,15 @@
   let createFormats = $state<string[]>([])
   let serverTools = $state<ServerTool[]>([])
   let toolMenu = $state(false)
+  /** The latest extent comparison, shown in both panes, and how it was run. */
+  let extents = $state<{ view: ExtentView; copies: boolean; stale: boolean; onlyProblems: boolean } | null>(null)
+  let extentsRunning = $state(false)
   let contextMenu = $state<{ x: number; y: number; label: string; items: MenuItem[] } | null>(null)
 
   const jobs = new JobsStore({
     onchanged: (dirs) => {
       for (const p of panes) if (!dirs || dirs.includes(p.path)) p.load()
+      if (extents && dirs?.some((d) => extents!.view.covers(d))) extents.stale = true
     },
     onfinished: (job) => {
       const p = job.progress
@@ -136,6 +143,96 @@
     api.jobs.dismiss(done.id).catch(() => {})
   }
 
+  /** Waits for an extent comparison and shows it in the panes. */
+  async function startExtents(job: Job, copies: boolean) {
+    dialog = null
+    comparing = false
+    extentsRunning = true
+    jobsOpen = true
+    status = { text: `${job.title}…`, error: false }
+    const done = await jobs.waitFor(job.id)
+    extentsRunning = false
+    if (!done.hasResult) return // cancelled or failed; the job panel says why
+    try {
+      const report = await api.jobs.result<ExtentReport>(done.id)
+      const onlyProblems = extents?.onlyProblems ?? false
+      extents = { view: new ExtentView(report), copies, stale: false, onlyProblems }
+      applyExtentFilter()
+      const t = extents.view.totals
+      const problems = t.missing + t.partial
+      status = {
+        text: problems
+          ? `${problems.toLocaleString()} of ${(t.files - t.empty).toLocaleString()} files in ${report.source} are missing from ${report.reference} (${humanSize(t.missingBytes)})`
+          : `All ${(t.files - t.empty).toLocaleString()} files in ${report.source} are in ${report.reference}`,
+        error: false,
+      }
+      api.jobs.dismiss(done.id).catch(() => {})
+    } catch (e) {
+      status = { text: (e as Error).message, error: true }
+    }
+  }
+
+  function applyExtentFilter() {
+    const view = extents?.onlyProblems ? extents.view : null
+    for (const p of panes) {
+      p.hide = view
+        ? (e: Entry) => {
+            const n = view.get(e.path)
+            return !!n && !isProblem(n)
+          }
+        : null
+    }
+  }
+
+  const extentActions = {
+    rescan: async () => {
+      if (!extents) return
+      const { source, reference } = extents.view.report
+      try {
+        const job = await api.jobs.submit({ kind: 'extentcompare', paths: [source, reference], extents: { copies: extents.copies } })
+        startExtents(job, extents.copies)
+      } catch (e) {
+        status = { text: (e as Error).message, error: true }
+      }
+    },
+    close: () => {
+      extents = null
+      applyExtentFilter()
+    },
+    toggleProblems: () => {
+      if (!extents) return
+      extents.onlyProblems = !extents.onlyProblems
+      applyExtentFilter()
+    },
+    /** Lists every missing, partial or unreadable source file in the active pane. */
+    listMissing: async () => {
+      if (!extents) return
+      const { view } = extents
+      const paths = view.problemFiles()
+      const shown = paths.slice(0, 20000)
+      status = { text: `Loading ${shown.length.toLocaleString()} files…`, error: false }
+      try {
+        const res = await api.stats(shown)
+        pane.showResults(
+          { root: view.report.source, entries: res.entries, truncated: shown.length < paths.length, scanned: view.totals.files },
+          `Missing from ${view.refName}`,
+        )
+        status = null
+      } catch (e) {
+        status = { text: (e as Error).message, error: true }
+      }
+    },
+    /** Selects the missing or partly shared entries in the active pane. */
+    selectMissing: () => {
+      if (!extents) return
+      pane.selected.clear()
+      for (const e of pane.visible) {
+        const n = extents.view.get(e.path)
+        if (n && isProblem(n)) pane.selected.add(e.path)
+      }
+    },
+  }
+
   function queued(job: Job) {
     dialog = null
     jobsOpen = true
@@ -201,6 +298,12 @@
         for (const e of p.visible) if (compareStatus(e, others.get(e.name)) !== 'same') p.selected.add(e.path)
       }
     },
+    extents: () => {
+      if (extents) {
+        const { source, reference } = extents.view.report
+        dialog = { kind: 'extents', source, reference }
+      } else dialog = { kind: 'extents', source: pane.path, reference: other.path }
+    },
     find: () =>
       (dialog = {
         kind: 'find',
@@ -230,6 +333,7 @@
         { label: 'Select all', hint: 'Ctrl+A', run: () => pane.selectAll() },
         { label: 'Find…', hint: 'Alt+F7', run: actions.find },
         { label: 'Disk usage', hint: 'Ctrl+U', run: actions.usage },
+        { label: 'Compare extents with other pane…', hint: 'Ctrl+Shift+=', run: actions.extents },
         { label: 'Refresh', hint: 'Ctrl+R', run: () => panes.forEach((p) => p.load()) },
         'sep',
         { label: 'Folder properties', run: () => (dialog = { kind: 'props', path: pane.path }) },
@@ -353,6 +457,11 @@
       dialog = { kind: 'shortcuts' }
       return
     }
+    if (ctrl && (ev.key === '+' || (ev.shiftKey && ev.key === '='))) {
+      ev.preventDefault()
+      actions.extents()
+      return
+    }
     if (ctrl && (ev.key === 'l' || ev.key === 'h' || ev.key === '=')) {
       ev.preventDefault()
       if (ev.key === 'l') pane.editingPath = true
@@ -439,9 +548,38 @@
     {#if settings.sidebar}
       <Sidebar {users} current={pane.path} onnavigate={(p) => pane.navigate(p)} />
     {/if}
-    <div class="panes">
+    <div class="panes" class:with-extbar={extents || extentsRunning}>
+      {#if extents || extentsRunning}
+        <div class="extbar" role="status">
+          {#if extents}
+            {@const v = extents.view}
+            {@const t = v.totals}
+            <span class="summary">
+              <span><b>{v.report.source}</b> → <b>{v.report.reference}</b>:</span>
+              {(t.shared + t.copy).toLocaleString()} of {(t.files - t.empty).toLocaleString()} files present
+              <span class="legend shared" title="Data shared on disk (reflinks, dedupe, hard links)">{t.shared.toLocaleString()} shared</span>
+              <span class="legend copy" title="Identical content stored separately">{t.copy.toLocaleString()} {t.copy === 1 ? 'copy' : 'copies'}</span>
+              {#if t.partial}<span class="legend partial">{t.partial.toLocaleString()} partial</span>{/if}
+              <span class="legend missing">{t.missing.toLocaleString()} missing{t.missingBytes ? ` (${humanSize(t.missingBytes)})` : ''}</span>
+              {#if t.errors}<span class="legend error">{t.errors.toLocaleString()} unreadable</span>{/if}
+              {#if !extents.copies}<span class="muted" title="Plain copies weren't looked for">· copies not checked</span>{/if}
+              {#if extents.stale}<span class="stale">· files changed since the scan</span>{/if}
+            </span>
+            <span class="spacer"></span>
+            <button onclick={extentActions.listMissing} disabled={!(t.missing + t.partial + t.errors)} title="Show every missing or partly shared file in the active pane">List missing</button>
+            <button onclick={extentActions.selectMissing} title="Select missing or partly shared entries in the active pane">Select missing</button>
+            <button class:on={extents.onlyProblems} onclick={extentActions.toggleProblems} title="Hide entries that are fully present">Only problems</button>
+            <button onclick={extentActions.rescan} disabled={extentsRunning}>{extentsRunning ? 'Scanning…' : 'Rescan'}</button>
+            <button onclick={actions.extents} title="Compare other folders">Change…</button>
+            <button onclick={extentActions.close} aria-label="Close extent comparison">✕</button>
+          {:else}
+            <span class="summary"><span class="spinner"></span> Comparing extents… progress is in Jobs</span>
+          {/if}
+        </div>
+      {/if}
       {#each panes as p, i}
         <Pane
+          extents={extents?.view ?? null}
           compareWith={comparing ? panes[1 - i] : null}
           pane={p}
           index={i}
@@ -501,6 +639,7 @@
       <button onclick={actions.archive} disabled={!targets.length || !createFormats.length}>Archive</button>
       <button onclick={actions.find} title="Alt+F7">Find</button>
       <button onclick={actions.usage} title="Ctrl+U">Usage</button>
+      <button class:on={!!extents} onclick={actions.extents} title="Ctrl+Shift+= — check that a folder's files are stored in another (shared btrfs extents or copies)">Extents</button>
       <span class="spacer"></span>
       {#if settings.hideStatus}
         <button class:on={statusRevealed} onclick={() => (statusRevealed = !statusRevealed)} aria-expanded={statusRevealed} title="Show or hide the status bar">Status</button>
@@ -621,6 +760,14 @@
     onclose={() => (dialog = null)}
     onstart={startFind}
   />
+{:else if dialog?.kind === 'extents'}
+  <ExtentCompareDialog
+    source={dialog.source}
+    reference={dialog.reference}
+    copies={extents?.copies ?? true}
+    onclose={() => (dialog = null)}
+    onstart={startExtents}
+  />
 {:else if dialog?.kind === 'chmod'}
   <ChmodDialog entries={dialog.entries} onclose={() => (dialog = null)} ondone={done} onqueued={queued} />
 {/if}
@@ -643,8 +790,44 @@
     gap: 8px;
     padding: 8px;
   }
+  .panes.with-extbar { grid-template-rows: auto 1fr; }
+  .extbar {
+    grid-column: 1 / -1;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 4px 8px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--hover);
+    font-size: 13px;
+  }
+  .extbar .summary { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; }
+  .extbar button { padding: 1px 8px; }
+  .extbar button.on { border-color: var(--accent); color: var(--accent); }
+  .legend { padding: 0 6px; border-radius: 9px; font-size: 12px; }
+  .legend.shared { background: color-mix(in srgb, var(--ok) 20%, transparent); }
+  .legend.copy { background: color-mix(in srgb, var(--accent) 20%, transparent); }
+  .legend.partial { background: color-mix(in srgb, var(--warn) 25%, transparent); }
+  .legend.missing { background: color-mix(in srgb, var(--danger) 20%, transparent); }
+  .legend.error { color: var(--danger); }
+  .stale { color: var(--warn); }
+  .spinner {
+    width: 10px;
+    height: 10px;
+    border: 2px solid var(--border);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.8s linear infinite;
+    display: inline-block;
+  }
+  @keyframes spin {
+    to { transform: rotate(360deg); }
+  }
   @media (max-width: 800px) {
     .panes { grid-template-columns: 1fr; grid-template-rows: 1fr 1fr; }
+    .panes.with-extbar { grid-template-rows: auto 1fr 1fr; }
   }
   footer { border-top: 1px solid var(--border); padding: 6px 8px; }
   .status { padding: 2px 4px 6px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: var(--ok); }

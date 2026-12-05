@@ -53,6 +53,20 @@ reflink copies.
   toggle, a viewer for text/images/audio/video/hex, a code/config editor
   (CodeMirror: syntax highlighting, search and replace, folding),
   and a compare mode that highlights differences between the two panes
+- **Extent compare** (btrfs, xfs): checks that every file in one folder
+  (say, an unsorted Downloads) is also stored somewhere in another (a
+  curated library), recursively and regardless of names. It reads each
+  file's extent map (FIEMAP) and marks it *shared* (all its data is in
+  extents shared with reference files: reflinks, dedupe, hard links),
+  *partial* (with the shared percentage), a plain *copy* (same content
+  stored separately; optional, by hashing same-size files), or *missing*.
+  Both panes are tinted by status, folders get a coverage bar and counts,
+  and a summary bar can list every missing file in a pane (ready to select
+  and reflink-copy across), select them, or hide everything that's fully
+  present. Both folders must be on one filesystem (any btrfs subvolumes).
+  Small files stored inline in btrfs metadata can't share extents, so
+  they're always compared by content. Compressed extents are matched as
+  whole extents. Results are kept in memory; Rescan after changes
 - **File tools**: viewers/editors for particular kinds of files, opened with
   Enter or "Open with". The first is an SQLite browser for `.sqlite`,
   `.sqlite3`, `.db`, `.db3`, `.s3db` and `.sl3` files: list tables and
@@ -83,6 +97,7 @@ files so a copy never becomes a setuid binary for its new owner.
 | Ctrl+L | Type a path (Tab completes folder names) |
 | Letters, `/` | Filter the pane by name (Esc clears) |
 | Ctrl+H / Ctrl+= | Toggle hidden files / compare panes |
+| Ctrl+Shift+= | Compare extents (is every file in one folder stored in another?) |
 | Ctrl+/ or ? | Keyboard shortcut guide |
 
 Which columns the listings show (Size, On disk, Mode, Owner, Modified) is

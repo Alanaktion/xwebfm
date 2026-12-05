@@ -38,6 +38,8 @@ type jobRequest struct {
 	Match string `json:"match"`
 	// ACL is applied by acl jobs.
 	ACL *fsops.ACL `json:"acl"`
+	// Extents configures extentcompare jobs (Paths: source, reference).
+	Extents *fsops.ExtentCompareOptions `json:"extents"`
 	ownerFields
 }
 
@@ -236,6 +238,35 @@ func (s *Server) buildJob(req jobRequest) (jobs.Spec, error) {
 			return found
 		}
 
+	case "extentcompare":
+		if len(req.Paths) != 2 {
+			return invalid("extentcompare needs a source and a reference path")
+		}
+		src, ref := req.Paths[0], req.Paths[1]
+		if _, err := s.FS.CheckExtentCompare(src, ref); err != nil {
+			return jobs.Spec{}, err
+		}
+		var opts fsops.ExtentCompareOptions
+		if req.Extents != nil {
+			opts = *req.Extents
+		}
+		spec.Items = []jobs.Item{{Src: src, Dst: ref}}
+		count = 1
+		var report *fsops.ExtentReport
+		step = func(ctx context.Context, p *fsops.Progress, _ int) error {
+			r, err := s.FS.ExtentCompare(ctx, src, ref, opts, p)
+			if err == nil {
+				report = &r
+			}
+			return err
+		}
+		spec.Result = func() any {
+			if report == nil {
+				return nil
+			}
+			return report
+		}
+
 	case "extract":
 		own, err := s.ownership(req.ownerFields)
 		if err != nil {
@@ -359,6 +390,7 @@ func jobTitle(kind string, items []jobs.Item) string {
 		"copy": "Copy", "move": "Move", "delete": "Delete", "chown": "Change owner of",
 		"chmod": "Change mode of", "extract": "Extract", "archive": "Archive",
 		"usage": "Disk usage of", "find": "Find in", "fixowner": "Fix owner of", "acl": "Set ACL of",
+		"extentcompare": "Compare extents of",
 	}[kind]
 	what := path.Base(items[0].Src)
 	if items[0].Src == "/" {
@@ -370,6 +402,8 @@ func jobTitle(kind string, items []jobs.Item) string {
 	switch kind {
 	case "archive", "extract":
 		return fmt.Sprintf("%s %s → %s", verb, what, items[0].Dst)
+	case "extentcompare":
+		return fmt.Sprintf("%s %s with %s", verb, what, path.Base(items[0].Dst))
 	case "copy", "move":
 		dst := path.Dir(items[0].Dst)
 		if len(items) == 1 {

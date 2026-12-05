@@ -228,3 +228,16 @@ func TestRequireJSON(t *testing.T) {
 		t.Errorf("status %d", res.StatusCode)
 	}
 }
+
+func TestStats(t *testing.T) {
+	ts, dir := newTestServer(t)
+	os.WriteFile(filepath.Join(dir, "a"), []byte("x"), 0o644)
+	os.WriteFile(filepath.Join(dir, "b"), []byte("yy"), 0o644)
+	var res struct{ Entries []fsops.Entry }
+	if code := doJSON(t, "POST", ts.URL+"/api/v1/fs/stats", `{"paths":["/a","/nope","/b"]}`, &res); code != 200 {
+		t.Fatalf("status %d", code)
+	}
+	if len(res.Entries) != 2 || res.Entries[0].Name != "a" || res.Entries[1].Size != 2 {
+		t.Errorf("entries = %+v", res.Entries)
+	}
+}

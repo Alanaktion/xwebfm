@@ -35,6 +35,7 @@ func (s *Server) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET /api/v1/fs/list", s.handleList)
 	mux.HandleFunc("GET /api/v1/fs/stat", s.handleStat)
+	mux.HandleFunc("POST /api/v1/fs/stats", s.handleStats)
 	mux.HandleFunc("POST /api/v1/fs/chown", s.handleChown)
 	mux.HandleFunc("POST /api/v1/fs/chmod", s.handleChmod)
 	mux.HandleFunc("POST /api/v1/fs/copy", s.handleCopy)

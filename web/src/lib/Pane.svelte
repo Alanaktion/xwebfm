@@ -8,12 +8,13 @@
 </script>
 
 <script lang="ts">
-  import type { Entry } from './api'
+  import type { Entry, ExtentTotals } from './api'
   import { humanSize, modeString, octal, parentPath } from './format'
   import { api } from './api'
   import { compareStatus, type PaneState, type Row, type SortKey } from './pane.svelte'
   import { settings } from './settings.svelte'
   import { COLUMNS, type ColumnKey } from './columns'
+  import { describe, shade, type ExtentView } from './extents'
 
   let {
     pane,
@@ -26,6 +27,7 @@
     oncolumns,
     onmenu,
     compareWith = null,
+    extents = null,
   }: {
     pane: PaneState
     index: number
@@ -46,7 +48,11 @@
     onmenu: (x: number, y: number, onFolder: boolean) => void
     /** The other pane, when comparing directories. */
     compareWith?: PaneState | null
+    /** An extent comparison whose results tint rows inside its folders. */
+    extents?: ExtentView | null
   } = $props()
+
+  const barPct = (n: number, total: number) => `${(n / total) * 100}%`
 
   // Compare mode: same-named entries of the other pane, by name.
   let others = $derived(
@@ -230,6 +236,14 @@
   }
 </script>
 
+{#snippet coverage(t: ExtentTotals)}
+  {@const total = Math.max(1, t.sharedBytes + t.copyBytes + t.missingBytes)}
+  <span class="ext-bar" aria-hidden="true"
+    ><span class="seg shared" style:width={barPct(t.sharedBytes, total)}></span><span class="seg copy" style:width={barPct(t.copyBytes, total)}
+    ></span><span class="seg missing" style:width={barPct(t.missingBytes, total)}></span></span
+  >
+{/snippet}
+
 <!-- Keyboard navigation is handled globally in App; these handlers are for mouse focus and drops. -->
 <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
 <section
@@ -341,14 +355,27 @@
         {#each pane.rows as row, i (row.parent ? '..' : row.entry.path)}
           {@const target = rowTarget(row)}
           {@const e = row.parent ? null : row.entry}
-          {@const cmp = e && others ? compareStatus(e, others.get(e.name)) : null}
+          {@const ext = e && extents ? extents.get(e.path) : undefined}
+          {@const cmp = e && others && !ext ? compareStatus(e, others.get(e.name)) : null}
+          {@const exs = ext ? shade(ext) : null}
           <tr
             data-row={i}
             class:cursor={active && pane.cursor === i}
             class:selected={e && pane.selected.has(e.path)}
             class:cmp-only={cmp === 'only'}
             class:cmp-diff={cmp === 'diff'}
-            title={cmp === 'only' ? 'Not in the other pane' : cmp === 'diff' ? 'Differs from the other pane' : undefined}
+            class:ext-shared={exs === 'shared'}
+            class:ext-copy={exs === 'copy'}
+            class:ext-partial={exs === 'partial'}
+            class:ext-missing={exs === 'missing'}
+            class:ext-error={exs === 'error'}
+            title={ext && extents
+              ? describe(ext, extents.refName)
+              : cmp === 'only'
+                ? 'Not in the other pane'
+                : cmp === 'diff'
+                  ? 'Differs from the other pane'
+                  : undefined}
             class:droptarget={target !== null && dropTarget === target && target !== pane.path}
             draggable={e ? 'true' : 'false'}
             onclick={(ev) => pane.click(i, ev)}
@@ -368,6 +395,19 @@
                 <span aria-hidden="true">{icon[e.type] ?? '•'}</span>
                 {pane.results ? relative(e.path) : e.name}{#if e.type === 'dir'}/{/if}
                 {#if e.linkTarget}<span class="muted">→ {e.linkTarget}</span>{/if}
+                {#if ext?.type === 'dir' && ext.totals && ext.totals.files > 0}
+                  {@const t = ext.totals}
+                  {#if !shown.some((c) => c.key === 'size')}{@render coverage(t)}{/if}
+                  {#if t.missing || t.partial || t.errors}<span class="ext-note"
+                      >{[t.missing && `${t.missing.toLocaleString()} missing`, t.partial && `${t.partial.toLocaleString()} partial`, t.errors && `${t.errors.toLocaleString()} unreadable`]
+                        .filter(Boolean)
+                        .join(' · ')}</span
+                    >{/if}
+                {:else if ext?.status === 'partial' && ext.data}
+                  <span class="ext-note">{Math.floor(((ext.shared ?? 0) / ext.data) * 100)}% shared</span>
+                {:else if ext?.status === 'copy'}
+                  <span class="ext-note">copy</span>
+                {/if}
                 {#if pane.results?.matches?.[e.path]}
                   {@const m = pane.results.matches[e.path]}
                   <div class="snippet mono" title="Line {m.line}: {m.text}"><span class="muted">{m.line}:</span> {m.text}</div>
@@ -376,7 +416,7 @@
               {#each shown as c (c.key)}
                 {#if c.key === 'size'}
                   <td class="num">
-                    {#if e.type !== 'dir'}{humanSize(e.size)}{:else if pane.dirSizes.has(e.path)}<span
+                    {#if e.type !== 'dir'}{humanSize(e.size)}{:else if ext?.totals?.files}{@render coverage(ext.totals)}{:else if pane.dirSizes.has(e.path)}<span
                         class="computed"
                         title="Total size from the last disk-usage scan">{humanSize(pane.dirSizes.get(e.path)!)}</span
                       >{/if}
@@ -486,6 +526,27 @@
   .arrow { font-size: 9px; margin-left: 4px; }
   tr.cmp-only td { background: color-mix(in srgb, var(--ok) 14%, transparent); }
   tr.cmp-diff td { background: color-mix(in srgb, var(--warn) 18%, transparent); }
+  tr.ext-shared td { background: color-mix(in srgb, var(--ok) 9%, transparent); }
+  tr.ext-copy td { background: color-mix(in srgb, var(--accent) 14%, transparent); }
+  tr.ext-partial td { background: color-mix(in srgb, var(--warn) 20%, transparent); }
+  tr.ext-missing td { background: color-mix(in srgb, var(--danger) 16%, transparent); }
+  tr.ext-error td { color: var(--danger); }
+  .ext-bar {
+    display: inline-flex;
+    flex: none;
+    width: 60px;
+    height: 6px;
+    margin-left: 8px;
+    vertical-align: middle;
+    border-radius: 3px;
+    overflow: hidden;
+    background: var(--border);
+  }
+  .ext-bar .seg { height: 100%; }
+  .ext-bar .shared { background: var(--ok); }
+  .ext-bar .copy { background: var(--accent); }
+  .ext-bar .missing { background: var(--danger); }
+  .ext-note { margin-left: 6px; font-size: 11px; color: var(--muted); white-space: nowrap; word-break: normal; }
   .results-bar { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
   .results-bar span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .results-bar button { padding: 0 8px; }

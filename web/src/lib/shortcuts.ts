@@ -44,6 +44,7 @@ export const SHORTCUTS: { group: string; keys: [string[], string][] }[] = [
       [['Alt', 'F7'], 'Find'],
       [['Ctrl', 'U'], 'Disk usage'],
       [['Ctrl', '='], 'Compare panes'],
+      [['Ctrl', 'Shift', '='], 'Compare extents (is every file in one folder stored in another?)'],
       [['Ctrl', 'H'], 'Show or hide hidden files'],
       [['Ctrl', 'R'], 'Refresh both panes'],
       [['Ctrl', '/'], 'This guide'],

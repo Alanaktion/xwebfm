@@ -66,3 +66,7 @@ func (f *FS) SetACL(ctx context.Context, p string, o SetACLOptions) error { retu
 func (f *FS) GetFlags(p string) (Flags, error)                            { return Flags{}, errUnsupported }
 func (f *FS) SetFlags(p string, fl Flags) error                           { return errUnsupported }
 func (f *FS) Link(target, linkPath string, o LinkOptions) error           { return errUnsupported }
+func (f *FS) CheckExtentCompare(src, ref string) (string, error)          { return "", errUnsupported }
+func (f *FS) ExtentCompare(ctx context.Context, src, ref string, o ExtentCompareOptions, prog *Progress) (ExtentReport, error) {
+	return ExtentReport{}, errUnsupported
+}

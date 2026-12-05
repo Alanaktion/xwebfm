@@ -81,7 +81,7 @@ export interface JobProgress {
 
 export interface Job {
   id: string
-  kind: 'copy' | 'move' | 'delete' | 'chown' | 'chmod' | 'extract' | 'archive' | 'usage' | 'find' | 'fixowner' | 'acl'
+  kind: 'copy' | 'move' | 'delete' | 'chown' | 'chmod' | 'extract' | 'archive' | 'usage' | 'find' | 'fixowner' | 'acl' | 'extentcompare'
   title: string
   state: JobState
   items: { src: string; dst?: string }[]
@@ -178,6 +178,48 @@ export interface FindResult {
   contentSkipped?: number
 }
 
+export type ExtentStatus = 'shared' | 'copy' | 'partial' | 'missing' | 'empty' | 'error'
+
+export interface ExtentTotals {
+  files: number
+  shared: number
+  copy: number
+  partial: number
+  missing: number
+  empty: number
+  errors: number
+  bytes: number
+  sharedBytes: number
+  copyBytes: number
+  missingBytes: number
+}
+
+/** A file or folder of the source tree in an extent comparison. */
+export interface ExtentNode {
+  name: string
+  type: FileType
+  status?: ExtentStatus
+  size?: number
+  /** Bytes in data extents (holes excluded), and those shared with the reference. */
+  data?: number
+  shared?: number
+  /** A reference file (relative to the reference root) sharing data with or duplicating this one. */
+  match?: string
+  inline?: boolean
+  error?: string
+  totals?: ExtentTotals
+  children?: ExtentNode[]
+}
+
+export interface ExtentReport {
+  source: string
+  reference: string
+  fsType: string
+  refFiles: number
+  refExtents: number
+  root: ExtentNode
+}
+
 export type JobRequest =
   | ({ kind: 'copy'; items: { src: string; dst: string }[]; reflink: ReflinkMode; overwrite: boolean } & OwnerFields)
   | ({ kind: 'move'; items: { src: string; dst: string }[]; overwrite: boolean } & OwnerFields)
@@ -188,6 +230,7 @@ export type JobRequest =
   | { kind: 'acl'; paths: string[]; acl: ACL; recursive: boolean }
   | { kind: 'usage'; paths: [string] }
   | { kind: 'find'; paths: [string]; query: FindQuery }
+  | { kind: 'extentcompare'; paths: [string, string]; extents: { copies: boolean } }
   | ({
       kind: 'extract'
       items: { src: string; dst: string }[]
@@ -251,6 +294,8 @@ const q = (path: string) => `?path=${encodeURIComponent(path)}`
 export const api = {
   list: (path: string) => request<ListResponse>('GET', `/api/v1/fs/list${q(path)}`),
   stat: (path: string) => request<Entry>('GET', `/api/v1/fs/stat${q(path)}`),
+  /** Stats many paths at once; unreadable ones are left out. */
+  stats: (paths: string[]) => request<{ entries: Entry[] }>('POST', '/api/v1/fs/stats', { paths }),
   chown: (req: { path: string; uid?: number; gid?: number; recursive?: boolean }) =>
     request<Entry>('POST', '/api/v1/fs/chown', req),
   chmod: (req: { path: string; mode?: string; dirMode?: string; fileMode?: string; recursive?: boolean }) =>
